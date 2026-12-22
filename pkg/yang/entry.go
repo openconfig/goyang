@@ -1495,7 +1495,7 @@ func (e *Entry) dup() *Entry {
 	// Warning: if we add any elements to Entry that should not be
 	// copied we will have to explicitly uncopy them.
 	// It is possible we may want to do a deep copy on some other fields,
-	// such as Exts, Choice and Case, but it is not clear that we need
+	// such as Choice and Case, but it is not clear that we need
 	// to do that.
 	ne := *e
 
@@ -1517,6 +1517,25 @@ func (e *Entry) dup() *Entry {
 			vc[i] = v[i]
 		}
 		ne.Extra[k] = vc
+	}
+
+	if e.ListAttr != nil {
+		la := *e.ListAttr
+		if e.ListAttr.OrderedBy != nil {
+			ob := *e.ListAttr.OrderedBy
+			la.OrderedBy = &ob
+		}
+		ne.ListAttr = &la
+	}
+
+	if e.Default != nil {
+		ne.Default = make([]string, len(e.Default))
+		copy(ne.Default, e.Default)
+	}
+
+	if e.Exts != nil {
+		ne.Exts = make([]*Statement, len(e.Exts))
+		copy(ne.Exts, e.Exts)
 	}
 
 	return &ne
