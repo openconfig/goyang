@@ -1665,6 +1665,88 @@ func TestFullModuleProcess(t *testing.T) {
 				t.Errorf("leaf l2 Exts (-want, +got):\n%s", diff)
 			}
 		},
+	}, {
+		name: "grouping extensions do not alias across uses sites",
+		inModules: map[string]string{
+			"parent": `
+			module parent {
+				prefix "p";
+				namespace "urn:p";
+
+				import extensions {
+					prefix "ext";
+				}
+
+				grouping g {
+					ext:g1 "one";
+					ext:g2 "two";
+					ext:g3 "three";
+					leaf l {
+						ext:l1 "l-one";
+						ext:l2 "l-two";
+						ext:l3 "l-three";
+						type string;
+					}
+				}
+
+				container c1 {
+					uses g {
+						ext:u1 "u-one";
+					}
+				}
+				container c2 {
+					uses g {
+						ext:u2 "u-two";
+					}
+				}
+			}
+			`,
+			"extensions": `
+			module extensions {
+				prefix "ext";
+				namespace "urn:ext";
+
+				extension g1 { argument "name"; }
+				extension g2 { argument "name"; }
+				extension g3 { argument "name"; }
+				extension l1 { argument "name"; }
+				extension l2 { argument "name"; }
+				extension l3 { argument "name"; }
+				extension u1 { argument "name"; }
+				extension u2 { argument "name"; }
+			}
+			`,
+		},
+		wantLeaves: map[string][]string{
+			"parent": {"c1", "c2"},
+		},
+		customVerify: func(t *testing.T, module *Entry) {
+			less := cmpopts.SortSlices(func(l, r *Statement) bool { return l.Keyword < r.Keyword })
+			wantC1 := []*Statement{
+				{Keyword: "ext:g1", HasArgument: true, Argument: "one"},
+				{Keyword: "ext:g2", HasArgument: true, Argument: "two"},
+				{Keyword: "ext:g3", HasArgument: true, Argument: "three"},
+				{Keyword: "ext:l1", HasArgument: true, Argument: "l-one"},
+				{Keyword: "ext:l2", HasArgument: true, Argument: "l-two"},
+				{Keyword: "ext:l3", HasArgument: true, Argument: "l-three"},
+				{Keyword: "ext:u1", HasArgument: true, Argument: "u-one"},
+			}
+			wantC2 := []*Statement{
+				{Keyword: "ext:g1", HasArgument: true, Argument: "one"},
+				{Keyword: "ext:g2", HasArgument: true, Argument: "two"},
+				{Keyword: "ext:g3", HasArgument: true, Argument: "three"},
+				{Keyword: "ext:l1", HasArgument: true, Argument: "l-one"},
+				{Keyword: "ext:l2", HasArgument: true, Argument: "l-two"},
+				{Keyword: "ext:l3", HasArgument: true, Argument: "l-three"},
+				{Keyword: "ext:u2", HasArgument: true, Argument: "u-two"},
+			}
+			if diff := cmp.Diff(wantC1, module.Dir["c1"].Dir["l"].Exts, cmpopts.IgnoreUnexported(Statement{}), less); diff != "" {
+				t.Errorf("c1 leaf l Exts (-want, +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(wantC2, module.Dir["c2"].Dir["l"].Exts, cmpopts.IgnoreUnexported(Statement{}), less); diff != "" {
+				t.Errorf("c2 leaf l Exts (-want, +got):\n%s", diff)
+			}
+		},
 	}}
 
 	for _, tt := range tests {
@@ -3657,6 +3739,267 @@ func TestDeviation(t *testing.T) {
 					},
 				},
 			},
+		},
+	}, {
+		desc: "deviation on grouping does not affect other users of the grouping",
+		inFiles: map[string]string{
+			"test-one": `
+				module test-one {
+					namespace "urn:test:one";
+					prefix "one";
+
+					grouping group-one {
+						list no-limit-list {
+							key "name";
+							leaf name {
+								type string;
+							}
+						}
+						leaf no-default {
+							type string;
+						}
+					}
+
+					container c1 {
+						uses group-one;
+					}
+					container c2 {
+						uses group-one;
+					}
+				}
+			`,
+			"test-one-deviations": `
+				module test-one-deviations {
+					namespace "urn:test:deviations:one";
+					prefix "one-dev";
+
+					import test-one { prefix one; }
+
+					deviation "/one:c1/one:no-limit-list" {
+						deviate add {
+							min-elements "1";
+							max-elements "5";
+						}
+					}
+
+					deviation "/one:c2/one:no-default" {
+						deviate add {
+							default "foo";
+						}
+					}
+				}
+			`,
+		},
+		wants: map[string][]deviationTest{
+			"test-one": {{
+				path: "/one:c1/one:no-limit-list",
+				entry: &Entry{
+					ListAttr: &ListAttr{
+						MinElements: 1,
+						MaxElements: 5,
+					},
+					deviatePresence: deviationPresence{
+						hasMinElements: true,
+						hasMaxElements: true,
+					},
+				},
+			}, {
+				path: "/one:c2/one:no-limit-list",
+				entry: &Entry{
+					ListAttr: &ListAttr{
+						MinElements: 0,
+						MaxElements: math.MaxUint64,
+					},
+					deviatePresence: deviationPresence{
+						hasMinElements: true,
+						hasMaxElements: true,
+					},
+				},
+			}, {
+				path: "/one:c1/one:no-default",
+				entry: &Entry{
+					Default: nil,
+				},
+			}, {
+				path: "/one:c2/one:no-default",
+				entry: &Entry{
+					Default: []string{"foo"},
+				},
+			}},
+		},
+	}, {
+		desc: "deviation on grouping leaf-list defaults and delete on grouping list/leaf-list/leaf",
+		inFiles: map[string]string{
+			"test-group-dev": `
+				module test-group-dev {
+					namespace "urn:test:group-dev";
+					prefix "gd";
+
+					grouping g {
+						leaf-list ll-add {
+							type string;
+							default "a";
+							default "b";
+							default "c";
+						}
+						leaf-list ll-replace {
+							type string;
+							default "x";
+							default "y";
+						}
+						leaf-list ll-bounded {
+							type string;
+							default "p";
+							default "q";
+							min-elements 1;
+							max-elements 4;
+						}
+						list l-bounded {
+							key "id";
+							min-elements 2;
+							max-elements 10;
+							leaf id {
+								type string;
+							}
+						}
+						leaf lf-default {
+							type string;
+							default "init";
+						}
+					}
+
+					container c1 {
+						uses g;
+					}
+					container c2 {
+						uses g;
+					}
+					container c3 {
+						uses g;
+					}
+
+					deviation "/gd:c1/gd:ll-add" {
+						deviate add {
+							default "d";
+						}
+					}
+					deviation "/gd:c2/gd:ll-add" {
+						deviate add {
+							default "e";
+						}
+					}
+					deviation "/gd:c1/gd:ll-replace" {
+						deviate replace {
+							default "z";
+						}
+					}
+					deviation "/gd:c1/gd:ll-bounded" {
+						deviate delete {
+							min-elements 1;
+							max-elements 4;
+						}
+					}
+					deviation "/gd:c1/gd:l-bounded" {
+						deviate delete {
+							min-elements 2;
+							max-elements 10;
+						}
+					}
+					deviation "/gd:c1/gd:lf-default" {
+						deviate delete {
+							default "init";
+						}
+					}
+				}
+			`,
+		},
+		wants: map[string][]deviationTest{
+			"test-group-dev": {{
+				path: "/gd:c1/gd:ll-add",
+				entry: &Entry{
+					Default: []string{"a", "b", "c", "d"},
+				},
+			}, {
+				path: "/gd:c2/gd:ll-add",
+				entry: &Entry{
+					Default: []string{"a", "b", "c", "e"},
+				},
+			}, {
+				path: "/gd:c3/gd:ll-add",
+				entry: &Entry{
+					Default: []string{"a", "b", "c"},
+				},
+			}, {
+				path: "/gd:c1/gd:ll-replace",
+				entry: &Entry{
+					Default: []string{"z"},
+				},
+			}, {
+				path: "/gd:c2/gd:ll-replace",
+				entry: &Entry{
+					Default: []string{"x", "y"},
+				},
+			}, {
+				path: "/gd:c1/gd:ll-bounded",
+				entry: &Entry{
+					Default: []string{"p", "q"},
+					ListAttr: &ListAttr{
+						MinElements: 0,
+						MaxElements: math.MaxUint64,
+					},
+					deviatePresence: deviationPresence{
+						hasMinElements: true,
+						hasMaxElements: true,
+					},
+				},
+			}, {
+				path: "/gd:c2/gd:ll-bounded",
+				entry: &Entry{
+					Default: []string{"p", "q"},
+					ListAttr: &ListAttr{
+						MinElements: 1,
+						MaxElements: 4,
+					},
+					deviatePresence: deviationPresence{
+						hasMinElements: true,
+						hasMaxElements: true,
+					},
+				},
+			}, {
+				path: "/gd:c1/gd:l-bounded",
+				entry: &Entry{
+					ListAttr: &ListAttr{
+						MinElements: 0,
+						MaxElements: math.MaxUint64,
+					},
+					deviatePresence: deviationPresence{
+						hasMinElements: true,
+						hasMaxElements: true,
+					},
+				},
+			}, {
+				path: "/gd:c2/gd:l-bounded",
+				entry: &Entry{
+					ListAttr: &ListAttr{
+						MinElements: 2,
+						MaxElements: 10,
+					},
+					deviatePresence: deviationPresence{
+						hasMinElements: true,
+						hasMaxElements: true,
+					},
+				},
+			}, {
+				path: "/gd:c1/gd:lf-default",
+				entry: &Entry{
+					Default: nil,
+				},
+			}, {
+				path: "/gd:c2/gd:lf-default",
+				entry: &Entry{
+					Default: []string{"init"},
+				},
+			}},
 		},
 	}}
 
